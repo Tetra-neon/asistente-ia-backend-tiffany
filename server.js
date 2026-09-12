@@ -127,7 +127,7 @@ app.post('/api/login', async (req, res) => {
 
 
 // ===================================
-// RUTA DE CONSULTA (OPENAI)
+// RUTA DE CONSULTA (GEMINI)
 // (Código COMPLETO)
 // ===================================
 app.post('/api/consulta', auth, async (req, res) => {
@@ -143,19 +143,17 @@ app.post('/api/consulta', auth, async (req, res) => {
         const userMessage = { role: 'user', content: prompt };
         await User.findByIdAndUpdate(userId, { $push: { conversation: userMessage } });
 
-        // 2. Llamar a la API de OPENAI
-        console.log(">>> Llamando a OpenAI (gpt-3.5-turbo)...");
-        
-        const openAIResponse = await axios.post('https://api.openai.com/v1/chat/completions', {
-            model: 'gpt-3.5-turbo',
-            messages: [{ role: 'user', content: prompt }]
-        }, {
-            headers: {
-                'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`
-            }
-        });
+        // 2. Llamar a la API de GEMINI
+        console.log(">>> Llamando a Gemini (gemini-1.5-flash)...");
 
-        const aiResponseContent = openAIResponse.data.choices[0].message.content;
+        const geminiResponse = await axios.post(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`,
+            {
+                contents: [{ parts: [{ text: prompt }] }]
+            }
+        );
+
+        const aiResponseContent = geminiResponse.data.candidates[0].content.parts[0].text;
 
         // 3. Guardar la respuesta de la IA en la BD
         const aiMessage = { role: 'assistant', content: aiResponseContent };
@@ -165,9 +163,9 @@ app.post('/api/consulta', auth, async (req, res) => {
         res.status(200).json({ response: aiResponseContent });
 
     } catch (error) {
-        // Manejo de errores de OpenAI
+        // Manejo de errores de Gemini
         if (error.response && error.response.data && error.response.data.error) {
-            console.error(">>> ERROR de OpenAI (API):", error.response.data.error);
+            console.error(">>> ERROR de Gemini (API):", error.response.data.error);
             res.status(500).json({ message: error.response.data.error.message });
         } else {
             console.error(">>> ERROR en /api/consulta (Genérico):", error.message);
