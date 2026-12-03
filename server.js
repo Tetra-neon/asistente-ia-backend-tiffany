@@ -33,7 +33,7 @@ const upload = multer({ storage: storage });
 // ===================================
 app.post('/api/register', async (req, res) => {
     
-    console.log(">>> Petición de registro recibida:", req.body);
+    console.log(">>> Petición de registro recibida:", req.body.email);
 
     try {
         const { nombre, email, password } = req.body; 
@@ -84,7 +84,7 @@ app.post('/api/register', async (req, res) => {
 // ===================================
 app.post('/api/login', async (req, res) => {
     
-    console.log(">>> Petición de login recibida:", req.body);
+    console.log(">>> Petición de login recibida:", req.body.email);
 
     try {
         const { email, password } = req.body;
@@ -128,8 +128,59 @@ app.post('/api/login', async (req, res) => {
 
 // ===================================
 // RUTA DE CONSULTA (GEMINI)
-// (Código COMPLETO)
+// Con modelo rápido + modelos de respaldo
 // ===================================
+
+// Modelos en orden de preferencia: si uno falla (saturado), se prueba el siguiente
+const MODELOS_GEMINI = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'];
+
+// Instrucción de personalidad para ARIA (respuestas cortas = más rápidas)
+const INSTRUCCION_ARIA =
+    'Eres ARIA, una tutora por voz para estudiantes de Santo Tomás. ' +
+    'Responde siempre en español, de forma clara, amable y breve: máximo 3 oraciones. ' +
+    'No uses listas, tablas, emojis ni formato markdown, porque tu respuesta se leerá en voz alta.';
+
+const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function preguntarAGemini(prompt) {
+    let ultimoError = null;
+
+    for (const modelo of MODELOS_GEMINI) {
+        try {
+            console.log(`>>> Llamando a Gemini (${modelo})...`);
+            const inicio = Date.now();
+
+            const geminiResponse = await axios.post(
+                `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${process.env.GEMINI_API_KEY}`,
+                {
+                    systemInstruction: { parts: [{ text: INSTRUCCION_ARIA }] },
+                    contents: [{ parts: [{ text: prompt }] }]
+                },
+                { timeout: 25000 } // máximo 25 s por modelo
+            );
+
+            const partes = geminiResponse.data?.candidates?.[0]?.content?.parts;
+            const texto = partes ? partes.map((p) => p.text || '').join('').trim() : '';
+
+            if (!texto) {
+                throw new Error('Gemini respondió vacío');
+            }
+
+            console.log(`>>> ÉXITO Gemini (${modelo}) en ${Date.now() - inicio} ms`);
+            return texto;
+
+        } catch (error) {
+            ultimoError = error;
+            const status = error.response ? error.response.status : error.code || error.message;
+            console.error(`>>> Falló ${modelo} (${status}). Probando el siguiente modelo...`);
+
+            await esperar(1000); // espera 1 s antes de probar el siguiente modelo
+        }
+    }
+
+    throw ultimoError;
+}
+
 app.post('/api/consulta', auth, async (req, res) => {
     const { prompt } = req.body;
     const userId = req.userId; // Obtenido del middleware 'auth'
@@ -143,17 +194,8 @@ app.post('/api/consulta', auth, async (req, res) => {
         const userMessage = { role: 'user', content: prompt };
         await User.findByIdAndUpdate(userId, { $push: { conversation: userMessage } });
 
-        // 2. Llamar a la API de GEMINI
-        console.log(">>> Llamando a Gemini (gemini-1.5-flash)...");
-
-        const geminiResponse = await axios.post(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${process.env.GEMINI_API_KEY}`,
-            {
-                contents: [{ parts: [{ text: prompt }] }]
-            }
-        );
-
-        const aiResponseContent = geminiResponse.data.candidates[0].content.parts[0].text;
+        // 2. Llamar a Gemini (con modelos de respaldo)
+        const aiResponseContent = await preguntarAGemini(prompt);
 
         // 3. Guardar la respuesta de la IA en la BD
         const aiMessage = { role: 'assistant', content: aiResponseContent };
@@ -163,14 +205,14 @@ app.post('/api/consulta', auth, async (req, res) => {
         res.status(200).json({ response: aiResponseContent });
 
     } catch (error) {
-        // Manejo de errores de Gemini
         if (error.response && error.response.data && error.response.data.error) {
             console.error(">>> ERROR de Gemini (API):", error.response.data.error);
-            res.status(500).json({ message: error.response.data.error.message });
         } else {
             console.error(">>> ERROR en /api/consulta (Genérico):", error.message);
-            res.status(500).json({ message: 'Error al procesar la consulta de IA (Genérico)' });
         }
+        res.status(503).json({
+            message: 'ARIA está muy ocupada en este momento. Intenta de nuevo en unos segundos.'
+        });
     }
 });
 
